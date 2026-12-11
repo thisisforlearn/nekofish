@@ -43,3 +43,19 @@ add_test(NAME board COMMAND nekofish_tests_board)
 add_executable(nekofish_tests_nnue tests/test_nnue.cpp)
 target_link_libraries(nekofish_tests_nnue PRIVATE nekofish_core)
 add_test(NAME nnue_search COMMAND nekofish_tests_nnue)
+
+# Ultra-optimized multi-core Stockfish data labeller (local CPU labelling).
+add_executable(nekofish_label
+  src/label_main.cpp
+  src/stockfish_client.cpp
+  src/pgn_reader.cpp
+)
+target_link_libraries(nekofish_label PRIVATE nekofish_core)
+
+add_executable(nekofish_tests_labeller
+  tests/test_labeller.cpp
+  src/stockfish_client.cpp
+  src/pgn_reader.cpp
+)
+target_link_libraries(nekofish_tests_labeller PRIVATE nekofish_core)
+add_test(NAME labeller COMMAND nekofish_tests_labeller)

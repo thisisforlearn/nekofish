@@ -152,6 +152,32 @@ Configuration: i5-1335U, depth 5, startpos + kiwipete, using an **untrained** sm
 
 Strength target: 3100 Elo is the project's aspiration. It has NOT been measured and is NOT claimed for any current net. No trained net ships in this repository (`build\nekofish.nnue` in a local build dir, if present, is an untrained smoke-test artifact). Measure honestly: play the exported .nnue under the nekofish UCI engine against Stockfish at fixed nodes/time (e.g. via cutechess-cli) over hundreds of games and report SPRT/Elo with error bars.
 
+## Local CPU labeller (`nekofish_label`)
+
+Ultra-optimized C++ CLI that labels PGN data with Stockfish on this machine's CPU — 6 worker threads, each driving its own single-threaded Stockfish process, bounded queues (flat RAM on multi-GB files), streaming NKBIN001 shard writer, live progress bar. Output shards are exactly the trainer's format (verified cross-language: C++ writer → Python strict reader).
+
+One-time downloads (project dir only):
+
+```powershell
+mkdir data\stockfish, data\raw, data\labelled -Force
+curl.exe -L "https://github.com/official-stockfish/Stockfish/releases/download/sf_19/stockfish-windows-x86-64-universal.zip" -o data\stockfish\stockfish.zip
+curl.exe -L "https://database.nikonoel.fr/lichess_elite_2025-11.zip" -o data\raw\lichess_elite_2025-11.zip
+python -c "import zipfile; zipfile.ZipFile('data/stockfish/stockfish.zip').extractall('data/stockfish'); zipfile.ZipFile('data/raw/lichess_elite_2025-11.zip').extractall('data/raw')"
+```
+
+Run (recommended bulk settings — measured 70.8 positions/sec on the i5-1335U):
+
+```powershell
+.\build\nekofish_label.exe --pgn data\raw\lichess_elite_2025-11.pgn --stockfish data\stockfish\stockfish\stockfish-windows-x86-64-universal.exe --out data\labelled\nekofish --depth 10 --max-ms 250 --threads 6 --stride 2
+```
+
+Notes:
+
+- `--depth 12` uncapped measured 14.8 positions/sec (9,138 positions from 200 games in 617 s). The 2025-11 month has 280,246 games ≈ 12.8M positions at stride 2 — roughly **50 h at the depth-10/250 ms settings, ~240 h at depth 12 uncapped**. Depth 10 labels slightly weaker than depth 12; use depth 12 for a smaller polish slice. `--max-nodes N` (node cap instead of/if-shorter-than depth) is also supported.
+- Ctrl+C aborts cleanly (engines are shut down, in-flight shard `.tmp` removed, no marker, exit 130); re-running pre-cleans the prefix and rebuilds deterministically.
+- `<prefix>_complete.json` is written **only** for a certified-complete conversion (zero labeller failures, zero truncated/invalid games, games-read == pre-scan count). With any truncated game the run still writes usable shards but exits 1 with a warning and no marker — the shards remain trainable; the marker is the completeness certificate.
+- Memory is bounded by fixed queue capacities plus one game/token buffer, independent of file size; progress (games, positions, rate, ETA) goes to stderr, summary JSON-ish lines to stdout.
+
 ## Known limitations
 
 - Own net format: NKNN1 is not compatible with Stockfish binaries (neither direction). This is a deliberate v1 scope decision (see SPEC), not an oversight.
