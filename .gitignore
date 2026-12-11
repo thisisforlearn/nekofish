@@ -1,0 +1,37 @@
+# Copyright (C) 2026 Vaibhav - nekofish. GPL-3.0-only. See LICENSE.
+# Build outputs
+/build/
+/build-*/
+*.exe
+*.o
+*.obj
+*.pdb
+*.ilk
+# Python
+__pycache__/
+*.pyc
+.pytest_cache/
+.venv/
+venv/
+# Data + checkpoints (NEVER commit; NEKOFISH data stays local/Kaggle, nets on HF)
+data/
+*.nkbin
+*.bin
+*.nnue
+latest.pt
+checkpoint*.pt
+*.pt
+# Secrets (hard rule: never commit API keys)
+.env
+.env.*
+secrets/
+*kaggle.json
+hf_token*
+# Browser research captures (only kept essentials live here, reviewed manually)
+/Browser-images/
+# Editor/OS
+.vscode/
+.idea/
+*.swp
+Thumbs.db
+.DS_Store

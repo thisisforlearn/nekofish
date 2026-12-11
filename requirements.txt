@@ -1,0 +1,11 @@
+# Copyright (C) 2026 Vaibhav - nekofish. GPL-3.0-only. See LICENSE.
+# Python dependencies for the trainer/tools (the Kaggle notebook installs
+# only what is missing; torch/numpy come with the Kaggle image).
+python-chess>=1.11
+zstandard
+huggingface_hub
+tqdm
+# numba  # OPTIONAL but recommended: makes the 50MB FNV-1a export pass ~20x
+#          # faster (0.2s vs ~20s). Without it training still works; each
+#          # 30-min checkpoint export just stalls ~20s longer.
+# torch>=2.0  # provided by the Kaggle image; uncomment for local training

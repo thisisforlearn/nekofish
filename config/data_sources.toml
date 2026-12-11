@@ -1,0 +1,26 @@
+# Copyright (C) 2026 Vaibhav - nekofish. GPL-3.0-only. See LICENSE.
+# Edit URLs here for your Kaggle run. No dataset is vendored in this repo.
+# Default pipeline: stream Lichess elite PGN shards, label with a Stockfish
+# binary you provide/download, convert to NKBIN001 shards, delete inputs.
+# Verify every URL resolves before a long Kaggle run (tools/download_data.py
+# does a HEAD/range check and fails loudly otherwise).
+
+[stockfish]
+# Local path or URL to a Linux Stockfish binary used ONLY as labelling teacher.
+binary_path = ""
+url = ""  # e.g. a release .tar.xz URL you have verified
+
+[lichess_elite]
+# Monthly elite (2200+) PGN .zst files from Lichess open database.
+# Pattern is documented by Lichess at database.lichess.org; keep configurable.
+base_url = "https://database.lichess.org/elite/"
+# Files look like: lichess_elite_2024-01.pgn.zst  (verify before use)
+months = []
+
+[data]
+# Teacher labelling depth (single-PV). Higher = better labels, slower.
+label_depth = 12
+min_ply = 6          # skip first moves (book/first moves excluded)
+# Keep positions with |cp| <= 30000 after mate clamp; mate scores stored as 30000.
+max_work_gb = 13.0   # hard budget enforced by tools/download_data.py and trainer/data.py
+shard_max_mb = 512
