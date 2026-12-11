@@ -104,7 +104,7 @@ import sys
 
 REPO_DIR = "/kaggle/working/nekofish"
 REPO_URL = "https://github.com/thisisforlearn/nekofish.git"
-EXPECTED_COMMIT = "a803963f731c226b0a6ff651c54acad5223da13e"  # pinned v1 commit (nekofish v1: engine + trainer); bump deliberately per release
+EXPECTED_COMMIT = "7a5cc5982ab94ae581d30696a855f18efc73bae1"  # pinned commit with verified nikonoel elite-zip data source; bump deliberately per release
 
 if os.path.isdir(os.path.join(REPO_DIR, ".git")):
     print(f"repo already present, skipping clone: {REPO_DIR}")
