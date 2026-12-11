@@ -11,10 +11,13 @@ binary_path = ""
 url = ""  # e.g. a release .tar.xz URL you have verified
 
 [lichess_elite]
-# Monthly elite (2200+) PGN .zst files from Lichess open database.
-# Pattern is documented by Lichess at database.lichess.org; keep configurable.
-base_url = "https://database.lichess.org/elite/"
-# Files look like: lichess_elite_2024-01.pgn.zst  (verify before use)
+# The Lichess Elite Database is LINKED from https://database.lichess.org/
+# but HOSTED at database.nikonoel.fr as monthly ZIPs (PGN inside) --
+# verified live 2026-12-11 (HTTP 200, e.g. lichess_elite_2025-11.zip).
+# Filters: 2500+ vs 2300+ rated players (from Dec 2021), bullet excluded.
+base_url = "https://database.nikonoel.fr/"
+# Files look like: lichess_elite_2025-11.zip  (latest listed month at
+# verification time; verify with tools/download_data.py --check-only)
 months = []
 
 [data]

@@ -26,7 +26,7 @@ CELLS: list[tuple[str, str]] = [
 
 Author: **Vaibhav** · Licence: **GPL-3.0-only** (see `LICENSE`) · Project: **nekofish**, a HalfKA-style NNUE chess engine with its own NKNN1 net format (contract: `docs/SPEC.md`).
 
-This notebook trains the float NNUE on Kaggle free GPU and checkpoints to Hugging Face every 30 minutes: `latest.pt` (full resume), an exported `checkpoints/step_<step>.nnue`, and `checkpoints/step_<step>_metrics.json` in the HF repo **`neko-i-am-a-cat/nekofish`**. Data pipeline: Lichess elite PGN shards (`database.lichess.org/elite/`) labelled by a Stockfish binary used **only as a teacher**, converted to NKBIN001 shards, raw downloads deleted. No Elo is claimed here — Elo vs Stockfish is measured locally, never assumed.
+This notebook trains the float NNUE on Kaggle free GPU and checkpoints to Hugging Face every 30 minutes: `latest.pt` (full resume), an exported `checkpoints/step_<step>.nnue`, and `checkpoints/step_<step>_metrics.json` in the HF repo **`neko-i-am-a-cat/nekofish`**. Data pipeline: Lichess elite PGN shards (Lichess Elite Database at `database.nikonoel.fr`, linked from database.lichess.org; monthly `.zip` files containing a `.pgn`) labelled by a Stockfish binary used **only as a teacher**, converted to NKBIN001 shards, raw downloads deleted. No Elo is claimed here — Elo vs Stockfish is measured locally, never assumed.
 
 ---
 
@@ -46,7 +46,7 @@ Every 1800 s (also at end / exit signals) the training callback exports `step_<s
 
 ## Disk budget (< 13 GB at any time)
 
-Hard budget: 13 GB (`MAX_WORK_BYTES`, `config/data_sources.toml` `max_work_gb = 13.0`). Per month: download `.pgn.zst` → convert to a `.nkbin` shard → **delete the raw `.pgn.zst`** → print disk usage and assert the budget. Keep `MONTHS` small enough that the converted shards still fit.
+Hard budget: 13 GB (`MAX_WORK_BYTES`, `config/data_sources.toml` `max_work_gb = 13.0`). Per month: download the elite `.zip` (the downloader extracts its `.pgn` and deletes the zip) → convert to `.nkbin` shards → **delete the raw `.pgn`** → print disk usage and assert the budget. Keep `MONTHS` small enough that the converted shards still fit.
 
 ## Run order
 
@@ -140,7 +140,7 @@ print("repo files:", sorted(os.listdir(REPO_DIR)))''',
         r'''# --- Cell 4: CONFIG — EDIT-ME section (edit before running cells 5-7) ---
 import os
 
-MONTHS = []  # EDIT-ME: e.g. ["2024-01"] or ["2024-01", "2024-02"] (files: lichess_elite_YYYY-MM.pgn.zst)
+MONTHS = []  # EDIT-ME: e.g. ["2025-11"] (files: lichess_elite_YYYY-MM.zip at database.nikonoel.fr; latest = 2025-11 at verification)
 LABEL_DEPTH = 12  # EDIT-ME: Stockfish labelling depth (single-PV); config/data_sources.toml label_depth OVERRIDES this if set
 WORKDIR = "/kaggle/working/nekofish_data"  # EDIT-ME: work area, total disk budget < 13 GB
 BATCH = 4096  # EDIT-ME: positions per batch
@@ -170,8 +170,9 @@ except Exception as _cfg_exc:
 
 assert MONTHS, (
     "MONTHS is empty. Edit this CONFIG cell first, e.g. MONTHS = ['2024-01'] "
-    "(Lichess elite files look like lichess_elite_2024-01.pgn.zst at "
-    "https://database.lichess.org/elite/). Keep the converted shards under the "
+    "(Lichess elite files look like lichess_elite_2025-11.zip at "
+    "https://database.nikonoel.fr/ -- the Lichess Elite Database linked "
+    "from database.lichess.org). Keep the converted shards under the "
     "13 GB disk budget."
 )
 
@@ -246,7 +247,7 @@ print("\n".join((_uci.stdout or "").splitlines()[:3]))''',
     ),
     (
         "code",
-        r'''# --- Cell 6: per-month download -> convert -> DELETE raw .pgn.zst ---
+        r'''# --- Cell 6: per-month download -> convert -> DELETE raw .pgn ---
 import glob
 import json
 import os
@@ -279,12 +280,15 @@ for month in MONTHS:
     # Real API: download_lichess_months(cfg, workdir) -> list[Path] in workdir/raw/
     month_cfg = {
         "lichess_elite": {
-            "base_url": "https://database.lichess.org/elite/",
+            # Elite DB host (linked from database.lichess.org); a toml
+            # lichess_elite.base_url in the cloned repo wins if set.
+            "base_url": ((_toml_cfg.get("lichess_elite") or {}).get("base_url")
+                         if "_toml_cfg" in globals() else None) or "https://database.nikonoel.fr/",
             "months": [month],
         },
         "data": {"max_work_gb": 13.0, "label_depth": LABEL_DEPTH},
     }
-    print(f"[{month}] downloading Lichess elite PGN (.pgn.zst) via download_lichess_months ...")
+    print(f"[{month}] downloading Lichess elite PGN (.zip -> extracted .pgn) via download_lichess_months ...")
     pgn_zst = str(download_lichess_months(month_cfg, WORKDIR)[0])
     print(f"[{month}] downloaded: {pgn_zst} ({os.path.getsize(pgn_zst)} bytes)")
     out_prefix = os.path.join(DATA_DIR, f"lichess_elite_{month}")

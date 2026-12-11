@@ -16,6 +16,7 @@ import subprocess
 import sys
 import tarfile
 import time
+import zipfile
 import tomllib
 import urllib.error
 import urllib.parse
@@ -173,7 +174,7 @@ def _validate_url(url):
     if parsed.scheme not in ("http", "https") or not parsed.netloc:
         raise RuntimeError(
             f"Invalid URL {url!r}: expected an http(s) URL with a host, e.g. "
-            "'https://database.lichess.org/elite/lichess_elite_2024-01.pgn.zst'"
+            "'https://database.nikonoel.fr/lichess_elite_2025-11.zip'"
         )
     if parsed.scheme == "http" and not loopback:
         # Audit H8: never fetch executable/data payloads over plaintext HTTP.
@@ -704,17 +705,18 @@ def download_lichess_months(cfg, workdir, force=False):
     if not months:
         raise RuntimeError(
             "No Lichess elite months configured: set lichess_elite.months in "
-            "config/data_sources.toml, e.g. months = ['2024-01'], and "
-            "lichess_elite.base_url (e.g. 'https://database.lichess.org/elite/'); "
-            "each month downloads as <base_url>lichess_elite_<YYYY-MM>.pgn.zst"
+            "config/data_sources.toml, e.g. months = ['2025-11'], and "
+            "lichess_elite.base_url (the Lichess Elite Database is hosted at "
+            "'https://database.nikonoel.fr/'); each month downloads as "
+            "<base_url>lichess_elite_<YYYY-MM>.zip (PGN inside the zip)"
         )
     base_url = str(lich.get("base_url") or "").strip()
     if not base_url:
         raise RuntimeError(
             "lichess_elite.base_url not configured: set it in "
             "config/data_sources.toml, e.g. "
-            "base_url = 'https://database.lichess.org/elite/' "
-            "with months = ['2024-01']"
+            "base_url = 'https://database.nikonoel.fr/' "
+            "with months = ['2025-11']"
         )
 
     raw_dir = workdir / "raw"
@@ -735,8 +737,28 @@ def download_lichess_months(cfg, workdir, force=False):
                 "with month 01-12, e.g. '2024-01' in lichess_elite.months "
                 "in config/data_sources.toml"
             )
-        filename = f"lichess_elite_{month_str}.pgn.zst"
+        # The Lichess Elite Database (linked from database.lichess.org) is
+        # hosted at database.nikonoel.fr as monthly ZIPs containing a .pgn
+        # -- verified live 2026-12 (HTTP 200). .pgn.zst flow kept for any
+        # mirror configured with format="pgn.zst".
+        use_zip = (
+            "nikonoel" in base_url
+            or str(lich.get("format", "")).lower() == "zip"
+        )
+        filename = (
+            f"lichess_elite_{month_str}.zip" if use_zip
+            else f"lichess_elite_{month_str}.pgn.zst"
+        )
         dest = raw_dir / filename
+        pgn_dest = raw_dir / f"lichess_elite_{month_str}.pgn" if use_zip else dest
+        if use_zip and pgn_dest.is_file() and pgn_dest.stat().st_size > 0 and not force:
+            print(
+                f"[lichess_elite] Skipping existing extracted {pgn_dest} "
+                "(use --force to re-download)",
+                file=sys.stderr,
+            )
+            results.append(pgn_dest)
+            continue
         if dest.is_file() and dest.stat().st_size == 0 and not force:
             print(
                 f"[lichess_elite] Deleting zero-byte {dest}; re-downloading",
@@ -775,7 +797,26 @@ def download_lichess_months(cfg, workdir, force=False):
             url, dest, expected_sha256=expected,
             workdir=workdir, limit=limit,
         )
-        results.append(dest)
+        if use_zip:
+            # Extract the single .pgn member (basename only -- traversal
+            # members are never honored), then delete the zip (budget).
+            with zipfile.ZipFile(dest) as zf:
+                members = [n for n in zf.namelist() if n.lower().endswith(".pgn")]
+                if not members:
+                    raise RuntimeError(
+                        f"Lichess elite zip {dest} contains no .pgn member"
+                    )
+                with zf.open(members[0]) as src, open(pgn_dest, "wb") as out:
+                    while True:
+                        chunk = src.read(1 << 20)
+                        if not chunk:
+                            break
+                        out.write(chunk)
+            dest.unlink(missing_ok=True)
+            print(f"[lichess_elite] Extracted {pgn_dest} from zip (zip deleted)", file=sys.stderr)
+            results.append(pgn_dest)
+        else:
+            results.append(dest)
     return results
 
 
@@ -809,9 +850,10 @@ def _check_entries(cfg, stockfish_only=False):
                 if not re.fullmatch(r"\d{4}-\d{2}", m_str):
                     entries.append((f"lichess_elite {m}", "", "invalid month format"))
                 else:
+                    _ext = "zip" if "nikonoel" in base_url else "pgn.zst"
                     entries.append((
                         f"lichess_elite {m_str}",
-                        base_url.rstrip("/") + f"/lichess_elite_{m_str}.pgn.zst",
+                        base_url.rstrip("/") + f"/lichess_elite_{m_str}.{_ext}",
                         None,
                     ))
     return entries

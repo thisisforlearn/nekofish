@@ -450,6 +450,17 @@ def open_pgn(path):
             raise
     if lower.endswith(".gz"):
         return gzip.open(p, "rt", encoding="utf-8", errors="replace")
+    if lower.endswith(".zip"):
+        # Lichess Elite Database monthly zips (database.nikonoel.fr) hold
+        # a single .pgn member; stream it without extracting to disk.
+        import zipfile
+
+        zf = zipfile.ZipFile(p)
+        members = [n for n in zf.namelist() if n.lower().endswith(".pgn")]
+        if not members:
+            zf.close()
+            raise RuntimeError(f"zip {p!r} contains no .pgn member")
+        return io.TextIOWrapper(zf.open(members[0]), encoding="utf-8", errors="replace")
     return open(p, "r", encoding="utf-8", errors="replace")
 
 

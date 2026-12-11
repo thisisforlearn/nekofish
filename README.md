@@ -72,8 +72,8 @@ The net is identical in the trainer (float) and in the C++ engine (quantized):
 
 ### Data pipeline
 
-- Source: Lichess elite PGN months (`lichess_elite_YYYY-MM.pgn.zst` from `https://database.lichess.org/elite/`, configured in `config/data_sources.toml`) → a Stockfish teacher binary labels positions at a configurable depth (default 12, single-PV) every `LABEL_STRIDE` plies → `NKBIN001` shards (72-byte records: pieces, side to move, game result, teacher score in centipawns).
-- Hard disk budget: < 13 GB at any time (`MAX_WORK_BYTES`), enforced before creating each file and counted over the whole `/kaggle/working` tree on Kaggle; consumed raw `.pgn.zst` downloads are deleted after conversion. Locally at most 2 full checkpoints are kept.
+- Source: Lichess elite PGN months (`lichess_elite_YYYY-MM.zip` from `https://database.nikonoel.fr/`, the Lichess Elite Database linked from database.lichess.org; configured in `config/data_sources.toml`) → a Stockfish teacher binary labels positions at a configurable depth (default 12, single-PV) every `LABEL_STRIDE` plies → `NKBIN001` shards (72-byte records: pieces, side to move, game result, teacher score in centipawns).
+- Hard disk budget: < 13 GB at any time (`MAX_WORK_BYTES`), enforced before creating each file and counted over the whole `/kaggle/working` tree on Kaggle; consumed raw `.pgn` downloads are deleted after conversion (their `.zip` right after extraction). Locally at most 2 full checkpoints are kept.
 - Completion-marker certification: a month's conversion is only treated as done once its `<prefix>_complete.json` marker exists and its shards verify; shards without a marker are partial output from a crashed run and are reconverted from scratch.
 - Train/val split is **by game** (by source file/game shard), never random per-position across the same game.
 - No-look-ahead rule (hard): features are a pure function of (piece placement, side to move). Labels (teacher score, game result) are targets only and are never inputs. Castling rights, en-passant square and clocks are not features in v1 (documented simplification).
