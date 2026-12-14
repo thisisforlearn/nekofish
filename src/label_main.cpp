@@ -694,7 +694,8 @@ int main(int argc, char** argv) {
     if (low == "normal") enginePriority = nekofish::EnginePriority::Normal;
     else if (low == "above") enginePriority = nekofish::EnginePriority::AboveNormal;
     else if (low == "high") enginePriority = nekofish::EnginePriority::High;
-    else return invalidArg("--engine-priority must be normal|above|high");
+    else if (low == "realtime") enginePriority = nekofish::EnginePriority::Realtime;
+    else return invalidArg("--engine-priority must be normal|above|high|realtime");
   }
   const auto affinityMaskFor = [&](std::uint64_t workerIdx) -> std::uint64_t {
     if (affinityCpus.empty()) return 0;

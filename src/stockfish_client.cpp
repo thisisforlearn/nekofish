@@ -224,9 +224,19 @@ struct StockfishClient::Impl {
       // Best-effort priority raise (EcoQoS/background-throttling A/B):
       // hidden/background children may otherwise be demoted by Windows.
       // Failure is non-fatal; Normal leaves the default priority untouched.
-      const DWORD priorityClass =
-          priority == EnginePriority::High ? HIGH_PRIORITY_CLASS
-                                           : ABOVE_NORMAL_PRIORITY_CLASS;
+      DWORD priorityClass = ABOVE_NORMAL_PRIORITY_CLASS;
+      switch (priority) {
+        case EnginePriority::Realtime:
+          priorityClass = REALTIME_PRIORITY_CLASS;
+          break;
+        case EnginePriority::High:
+          priorityClass = HIGH_PRIORITY_CLASS;
+          break;
+        case EnginePriority::AboveNormal:
+        case EnginePriority::Normal:
+          priorityClass = ABOVE_NORMAL_PRIORITY_CLASS;
+          break;
+      }
       (void)SetPriorityClass(processInfo.hProcess, priorityClass);
     }
     readEof = false;

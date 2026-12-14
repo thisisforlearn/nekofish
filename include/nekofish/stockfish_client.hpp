@@ -21,7 +21,9 @@ ScoreParse parseUciScore(const std::string& infoLine);
 // Optional OS scheduling priority for the spawned engine process.
 // Windows only (SetPriorityClass); accepted and ignored on POSIX.
 // Normal preserves the default CreateProcess/fork priority bit-for-bit.
-enum class EnginePriority { Normal, AboveNormal, High };
+// WARNING: Realtime (REALTIME_PRIORITY_CLASS) can starve OS/input
+// threads on saturated machines; opt-in only.
+enum class EnginePriority { Normal, AboveNormal, High, Realtime };
 
 // One single-threaded Stockfish UCI process. NOT thread-safe: each
 // worker thread must own its own client. start() spawns the process and

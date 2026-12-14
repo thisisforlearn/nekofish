@@ -25,6 +25,13 @@ PRESETS = {
     "ms250": ["--depth", "12", "--threads", "6", "--max-ms", "250"],
     "depth10": ["--depth", "10", "--threads", "6"],
     "pin": ["--depth", "12", "--threads", "6", "--affinity", "p4"],
+    "t8hi": ["--depth", "12", "--threads", "8", "--engine-priority", "high"],
+    "t10hi": ["--depth", "12", "--threads", "10", "--engine-priority", "high"],
+    "t12hi": ["--depth", "12", "--threads", "12", "--engine-priority", "high"],
+    "t12hiStrict": ["--depth", "12", "--threads", "12", "--engine-priority", "high", "--affinity-mode", "strict"],
+    "hash8": ["--depth", "12", "--threads", "8", "--engine-priority", "high", "--hash-mb", "8"],
+    "hash64": ["--depth", "12", "--threads", "8", "--engine-priority", "high", "--hash-mb", "64"],
+    "bigcache": ["--depth", "12", "--threads", "8", "--engine-priority", "high", "--cache-entries", "4000000"],
 }
 
 
