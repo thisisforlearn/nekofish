@@ -809,8 +809,18 @@ int main(int argc, char** argv) {
       int cp = 0;
       std::string ferr;
       bool ok = false;
-      if (labelCache.lookup(job.hash, cp)) {
-        ok = true;  // exact duplicate position: identical label reused
+      // Single-flight cache: exactly one worker searches a given position;
+      // concurrent duplicates briefly wait for the in-flight label, then
+      // fall back to computing (bounded retries, never a hang).
+      nekofish::LabelCache::BeginResult beginRes =
+          nekofish::LabelCache::BeginResult::Compute;
+      for (int attempt = 0; attempt < 25; ++attempt) {
+        beginRes = labelCache.begin(job.hash, cp);
+        if (beginRes != nekofish::LabelCache::BeginResult::InFlight) break;
+        std::this_thread::sleep_for(std::chrono::milliseconds(2));
+      }
+      if (beginRes == nekofish::LabelCache::BeginResult::Hit) {
+        ok = true;  // exact duplicate position: stored label reused
       } else {
         nekofish::StockfishClient::TimedResult timed;
         ok = client.labelFenTimed(job.fen, depthInt, maxMsInt, maxNodes, timed, &ferr);
@@ -828,6 +838,8 @@ int main(int argc, char** argv) {
           totalNodesLabelled.fetch_add(timed.nodes, std::memory_order_relaxed);
           searchLabelled.fetch_add(1, std::memory_order_relaxed);
           labelCache.store(job.hash, cp);
+        } else {
+          labelCache.release(job.hash);  // free the reservation for a retry elsewhere
         }
       }
       if (ok) {

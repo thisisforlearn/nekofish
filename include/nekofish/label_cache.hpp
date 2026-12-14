@@ -30,6 +30,16 @@ class LabelCache {
 
   bool lookup(std::uint64_t hash, int& cpOut) const;
   void store(std::uint64_t hash, int cp);
+
+  // Single-flight API (audit H3/M4): begin() atomically checks the
+  // cache AND reserves the slot. Exactly one worker gets Compute for a
+  // given position hash; concurrent duplicates get InFlight (retry
+  // briefly, then compute as fallback) instead of duplicating a
+  // depth-12 search. store() publishes + clears the reservation;
+  // release() abandons it (on compute failure) without a value.
+  enum class BeginResult { Hit, Compute, InFlight };
+  BeginResult begin(std::uint64_t hash, int& cpOut);
+  void release(std::uint64_t hash);
   std::size_t size() const;
   void clear();
   std::uint64_t hits() const { return hits_.load(std::memory_order_relaxed); }
@@ -40,6 +50,7 @@ class LabelCache {
   const std::size_t maxEntries_;
   mutable std::mutex mutex_;
   mutable std::unordered_map<std::uint64_t, int> map_;
+  std::unordered_map<std::uint64_t, char> inFlight_;  // guarded by mutex_
   mutable std::atomic<std::uint64_t> hits_{0};
   mutable std::atomic<std::uint64_t> misses_{0};
   std::atomic<std::uint64_t> stores_{0};
