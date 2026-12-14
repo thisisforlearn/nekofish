@@ -165,15 +165,17 @@ curl.exe -L "https://database.nikonoel.fr/lichess_elite_2025-11.zip" -o data\raw
 python -c "import zipfile; zipfile.ZipFile('data/stockfish/stockfish.zip').extractall('data/stockfish'); zipfile.ZipFile('data/raw/lichess_elite_2025-11.zip').extractall('data/raw')"
 ```
 
-Run (recommended bulk settings — measured 70.8 positions/sec on the i5-1335U):
+Run (recommended settings — measured 117 positions/sec burst on the i5-1335U at pure depth 12):
 
 ```powershell
-.\build\nekofish_label.exe --pgn data\raw\lichess_elite_2025-11.pgn --stockfish data\stockfish\stockfish\stockfish-windows-x86-64-universal.exe --out data\labelled\nekofish --depth 10 --max-ms 250 --threads 6 --stride 2
+.\build\nekofish_label.exe --pgn data\raw\lichess_elite_2025-11.pgn --stockfish data\stockfish\stockfish.exe --out data\labelled\nekofish --depth 12 --threads 12 --engine-priority high --stride 2
 ```
+
+> **Why `--engine-priority high` matters (measured 2.15×):** Windows silently throttles hidden/background processes (EcoQoS efficiency mode). Our Stockfish children are spawned hidden at normal priority and were being demoted; `HIGH_PRIORITY_CLASS` restored full sustained clocks (52.2 → 112.4 pos/s at 8 threads, identical positions/depth). If your throughput looks capped near ~15–50 pos/s, check this first.
 
 Notes:
 
-- Measured on the i5-1335U (6 workers, depth 12): 14.8 positions/sec over a 200-game/9,138-position run (617 s, heat-soaked); short-burst A/B on identical 4,000-position sets: baseline 44.6 pos/s → game-affinity+cache build 47.9 pos/s (threads 6) and **58.2 pos/s at `--threads 8`**. Sustained rates decay as the laptop throttles (windows fell from ~48 to ~20 pos/s over minutes in one 200-game run). The 2025-11 month has 280,246 games ≈ 12.8M positions at stride 2 — plan on the order of **50–150 h at depth 12** depending on sustained clocks, or ~50 h at the depth-10/250 ms settings above (70.8 pos/s measured). Depth-capped labels are weaker on hard positions; depth 12 is the quality reference. `--max-nodes N` is supported as an alternative cap (average depth-12 cost measured at ~17.7k nodes/position).
+- Measured on the i5-1335U at pure depth 12 (identical position sets): baseline 44.6 pos/s → game-affinity+cache 47.9 (6 threads) → 58.2 (8 threads) → 60.9 (12 threads), and **`--engine-priority high` gave 112–121 pos/s sustained** (12,000-position run, windows 110–144 — Windows EcoQoS was throttling the hidden engines; see above). Without the priority fix, sustained rates decay as the laptop throttles (one heat-soaked 200-game run averaged 14.8 pos/s). The 2025-11 month has 280,246 games ≈ 12.8M positions at stride 2 — at ~110 pos/s sustained that is roughly **32 h** of continuous labelling. Depth-capped labels are weaker on hard positions; depth 12 is the quality reference. `--max-nodes N` is supported as an alternative cap (average depth-12 cost measured at ~17.7k nodes/position).
 - Optimizations that do not change labels: per-game worker affinity (each Stockfish keeps its transposition table warm across consecutive positions of the same game) and a position-label cache keyed by board hash (exact duplicates reuse the identical cp; measured ~1.8% hit rate on the first 4,000 positions). Core pinning (`--affinity p4`) measured *slower* on this machine (41.9 vs 47.9 pos/s — oversubscribing the 4 P-core threads) and is off by default. Reproduce measurements with `python tools/bench_labeller.py --pgn data/raw/lichess_elite_2025-11.pgn --stockfish data/stockfish/stockfish.exe`.
 - Ctrl+C aborts cleanly (engines are shut down, in-flight shard `.tmp` removed, no marker, exit 130); re-running pre-cleans the prefix and rebuilds deterministically.
 - `<prefix>_complete.json` is written **only** for a certified-complete conversion (zero labeller failures, zero truncated/invalid games, games-read == pre-scan count). With any truncated game the run still writes usable shards but exits 1 with a warning and no marker — the shards remain trainable; the marker is the completeness certificate.

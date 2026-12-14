@@ -18,6 +18,11 @@ struct ScoreParse {
 };
 ScoreParse parseUciScore(const std::string& infoLine);
 
+// Optional OS scheduling priority for the spawned engine process.
+// Windows only (SetPriorityClass); accepted and ignored on POSIX.
+// Normal preserves the default CreateProcess/fork priority bit-for-bit.
+enum class EnginePriority { Normal, AboveNormal, High };
+
 // One single-threaded Stockfish UCI process. NOT thread-safe: each
 // worker thread must own its own client. start() spawns the process and
 // completes the UCI handshake (uci/isready) before returning.
@@ -33,9 +38,12 @@ class StockfishClient {
   // affinityMask != 0 pins the spawned process to those logical
   // processors (Windows SetProcessAffinityMask; best-effort, ignored
   // where unsupported). 0 = no pinning.
+  // priority: Windows-only best-effort process priority (see
+  // EnginePriority); Normal = no SetPriorityClass call. Ignored on POSIX.
   bool start(const std::string& binaryPath, int threadsPerEngine = 1,
              int hashMb = 32, std::string* err = nullptr,
-             std::uint64_t affinityMask = 0);
+             std::uint64_t affinityMask = 0,
+             EnginePriority priority = EnginePriority::Normal);
   void shutdown();
   // Kill and respawn with the stored parameters (after start()).
   bool restart(std::string* err = nullptr);
@@ -69,6 +77,7 @@ class StockfishClient {
   int threadsPerEngine_ = 1;
   int hashMb_ = 32;
   std::uint64_t affinityMask_ = 0;
+  EnginePriority priority_ = EnginePriority::Normal;
   // Atomic: shutdown() may be called concurrently by the producer
   // (abort path) and the owning worker (exit path); shutdown is always
   // safe to call (Impl::terminate is mutex-serialized + idempotent)

@@ -138,7 +138,8 @@ struct StockfishClient::Impl {
   std::mutex terminateMutex;
 
   bool spawn(const std::string& binaryPath, std::string* err,
-             std::uint64_t affinityMask = 0) {
+             std::uint64_t affinityMask = 0,
+             EnginePriority priority = EnginePriority::Normal) {
     // Audit H1 (final): serialize spawn against terminate() so a watchdog
     // shutdown can never interleave with handle/processInfo/thread
     // assignment here. terminate() takes the same mutex.
@@ -208,6 +209,15 @@ struct StockfishClient::Impl {
       // non-fatal -- the OS scheduler remains free to place the thread.
       SetProcessAffinityMask(pi.hProcess, static_cast<DWORD_PTR>(affinityMask));
     }
+    if (priority != EnginePriority::Normal) {
+      // Best-effort priority raise (EcoQoS/background-throttling A/B):
+      // hidden/background children may otherwise be demoted by Windows.
+      // Failure is non-fatal; Normal leaves the default priority untouched.
+      const DWORD priorityClass =
+          priority == EnginePriority::High ? HIGH_PRIORITY_CLASS
+                                           : ABOVE_NORMAL_PRIORITY_CLASS;
+      (void)SetPriorityClass(processInfo.hProcess, priorityClass);
+    }
     readEof = false;
     readerThread = std::thread([this]() {
       char rbuf[4096];
@@ -226,6 +236,9 @@ struct StockfishClient::Impl {
     });
     return true;
 #else
+    // TODO: POSIX priority (setpriority/nice) could be added later; for
+    // now the priority argument is accepted and ignored on POSIX.
+    (void)priority;
     int stdinPipe[2] = {-1, -1};
     int stdoutPipe[2] = {-1, -1};
     if (pipe(stdinPipe) != 0) {
@@ -609,7 +622,8 @@ StockfishClient::~StockfishClient() { shutdown(); }
 
 bool StockfishClient::start(const std::string& binaryPath, int threadsPerEngine,
                             int hashMb, std::string* err,
-                            std::uint64_t affinityMask) {
+                            std::uint64_t affinityMask,
+                            EnginePriority priority) {
   if (!impl_) {
     impl_ = std::make_unique<Impl>();
   }
@@ -617,10 +631,11 @@ bool StockfishClient::start(const std::string& binaryPath, int threadsPerEngine,
   threadsPerEngine_ = threadsPerEngine;
   hashMb_ = hashMb;
   affinityMask_ = affinityMask;
+  priority_ = priority;
 
   impl_->terminate(true);
 
-  if (!impl_->spawn(binaryPath, err, affinityMask)) {
+  if (!impl_->spawn(binaryPath, err, affinityMask, priority)) {
     started_ = false;
     return false;
   }
@@ -700,7 +715,8 @@ bool StockfishClient::restart(std::string* err) {
     return false;
   }
   shutdown();
-  return start(binaryPath_, threadsPerEngine_, hashMb_, err, affinityMask_);
+  return start(binaryPath_, threadsPerEngine_, hashMb_, err, affinityMask_,
+               priority_);
 }
 
 bool StockfishClient::alive() const {

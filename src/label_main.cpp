@@ -84,6 +84,8 @@ void printUsage(std::ostream& os, const char* prog) {
      << "  --cache-entries N     position label cache size; 0 = off (default: 1000000)\n"
      << "  --hash-mb N           engine Hash option MB per worker (default: 32)\n"
      << "  --affinity LIST       pin workers to logical CPUs, e.g. 0,1,2,3 or p4 (=0,1,2,3); off by default\n"
+     << "  --engine-priority P   Stockfish process priority: normal|above|high (default: normal)\n"
+     << "  --affinity-mode M     spill (default) | strict (block on owner queue, max TT locality)\n"
      << "  --help, -h            show this help and exit\n";
 }
 
@@ -550,6 +552,8 @@ int main(int argc, char** argv) {
   std::uint64_t cacheEntries = 1000000;
   std::uint64_t hashMb = 32;
   std::string affinitySpec;
+  std::string enginePrioritySpec = "normal";
+  std::string affinityModeSpec = "spill";
 
   for (int i = 1; i < argc; ++i) {
     const std::string arg = argv[i];
@@ -613,6 +617,10 @@ int main(int argc, char** argv) {
       if (!needValue(hashMb, "--hash-mb")) return 2;
     } else if (arg == "--affinity") {
       if (!needString(affinitySpec, "--affinity")) return 2;
+    } else if (arg == "--engine-priority") {
+      if (!needString(enginePrioritySpec, "--engine-priority")) return 2;
+    } else if (arg == "--affinity-mode") {
+      if (!needString(affinityModeSpec, "--affinity-mode")) return 2;
     } else {
       std::cerr << "error: unknown argument '" << arg << "'\n";
       printUsage(std::cerr, argv[0]);
@@ -679,6 +687,15 @@ int main(int argc, char** argv) {
     std::cerr << "warning: --threads (" << threads << ") > --affinity CPUs ("
               << affinityCpus.size() << "); excess workers share cores\n";
   }
+  nekofish::EnginePriority enginePriority = nekofish::EnginePriority::Normal;
+  {
+    std::string low = enginePrioritySpec;
+    for (char& c : low) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    if (low == "normal") enginePriority = nekofish::EnginePriority::Normal;
+    else if (low == "above") enginePriority = nekofish::EnginePriority::AboveNormal;
+    else if (low == "high") enginePriority = nekofish::EnginePriority::High;
+    else return invalidArg("--engine-priority must be normal|above|high");
+  }
   const auto affinityMaskFor = [&](std::uint64_t workerIdx) -> std::uint64_t {
     if (affinityCpus.empty()) return 0;
     const unsigned cpu = affinityCpus[workerIdx % affinityCpus.size()];
@@ -737,6 +754,17 @@ int main(int argc, char** argv) {
 
   nekofish::GameScheduler scheduler(static_cast<int>(threads), 4096,
                                     &g_abortRequested);
+  {
+    std::string lowMode = affinityModeSpec;
+    for (char& c : lowMode) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    if (lowMode == "spill") {
+      scheduler.setSpillEnabled(true);
+    } else if (lowMode == "strict") {
+      scheduler.setSpillEnabled(false);
+    } else {
+      return invalidArg("--affinity-mode must be spill|strict");
+    }
+  }
   nekofish::LabelCache labelCache(static_cast<std::size_t>(cacheEntries));
   BoundedQueue<Result> resultQueue(4096);
   std::atomic<std::uint64_t> totalNodesLabelled{0};
@@ -787,7 +815,8 @@ int main(int argc, char** argv) {
    try {
     std::string err;
     if (!client.start(stockfishPath, 1, static_cast<int>(hashMb), &err,
-                      affinityMaskFor(static_cast<std::uint64_t>(workerIdx)))) {
+                      affinityMaskFor(static_cast<std::uint64_t>(workerIdx)),
+                      enginePriority)) {
       unregisterClient();
       {
         std::lock_guard<std::mutex> lock(cerrMutex);
@@ -811,10 +840,11 @@ int main(int argc, char** argv) {
       bool ok = false;
       // Single-flight cache: exactly one worker searches a given position;
       // concurrent duplicates briefly wait for the in-flight label, then
-      // fall back to computing (bounded retries, never a hang).
+      // fall back to computing. Only 3x2ms retries: a depth-12 owner
+      // needs 70-300ms, so longer waits almost never pay off (audit #1).
       nekofish::LabelCache::BeginResult beginRes =
           nekofish::LabelCache::BeginResult::Compute;
-      for (int attempt = 0; attempt < 25; ++attempt) {
+      for (int attempt = 0; attempt < 3; ++attempt) {
         beginRes = labelCache.begin(job.hash, cp);
         if (beginRes != nekofish::LabelCache::BeginResult::InFlight) break;
         std::this_thread::sleep_for(std::chrono::milliseconds(2));

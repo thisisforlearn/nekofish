@@ -41,6 +41,12 @@ bool GameScheduler::push(int worker, ScheduledJob&& job) {
         q.notEmpty.notify_one();
         return true;
       }
+      if (!spillEnabled_) {
+        // Strict affinity: block on the OWNER queue only (backpressure
+        // preserves TT locality; producer stalls instead of scattering).
+        q.notFull.wait_for(lock, std::chrono::milliseconds(200));
+        continue;
+      }
     }
     // Owner full: find any worker with free capacity.
     int spill = -1;

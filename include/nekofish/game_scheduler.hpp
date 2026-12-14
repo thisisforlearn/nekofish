@@ -44,6 +44,12 @@ class GameScheduler {
   bool pop(int worker, ScheduledJob& out);
   void closeAll();
   int workers() const { return workers_; }
+  // Spill-over (default ON): when the owning worker's queue is full,
+  // push to the least-loaded worker instead of blocking the producer.
+  // Strict mode (spill off): push blocks on the OWNER queue only --
+  // preserves per-game TT locality at the cost of head-of-line blocking
+  // when one worker's games are all hard positions. Set before use.
+  void setSpillEnabled(bool enabled) { spillEnabled_ = enabled; }
 
  private:
   struct WorkerQueue {
@@ -55,6 +61,7 @@ class GameScheduler {
   };
   const int workers_;
   const std::size_t capacity_;
+  bool spillEnabled_ = true;
   const std::atomic<bool>* abortFlag_;
   std::atomic<int> nextWorker_{0};
   std::vector<WorkerQueue> queues_;
