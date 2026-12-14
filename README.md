@@ -171,7 +171,7 @@ Run (recommended settings — measured 117 positions/sec burst on the i5-1335U a
 .\build\nekofish_label.exe --pgn data\raw\lichess_elite_2025-11.pgn --stockfish data\stockfish\stockfish.exe --out data\labelled\nekofish --depth 12 --threads 12 --engine-priority high --stride 2
 ```
 
-> **Why `--engine-priority high` matters (measured 2.15×):** Windows silently throttles hidden/background processes (EcoQoS efficiency mode). Our Stockfish children are spawned hidden at normal priority and were being demoted; `HIGH_PRIORITY_CLASS` restored full sustained clocks (52.2 → 112.4 pos/s at 8 threads, identical positions/depth). If your throughput looks capped near ~15–50 pos/s, check this first.
+> **Why `--engine-priority high` matters (measured 2.15×):** our hidden Stockfish children were being throttled at normal priority (Windows QoS/EcoQoS heuristics demote background processes; the documented opt-out is `PROCESS_POWER_THROTTLING` with `StateMask=0`, also applied). `HIGH_PRIORITY_CLASS` + throttling-off restored full sustained clocks (52.2 → 112.4 pos/s at 8 threads, identical positions/depth). If your throughput looks capped near ~15–50 pos/s, check this first.
 
 Notes:
 

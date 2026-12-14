@@ -210,6 +210,17 @@ struct StockfishClient::Impl {
       SetProcessAffinityMask(pi.hProcess, static_cast<DWORD_PTR>(affinityMask));
     }
     if (priority != EnginePriority::Normal) {
+      // Documented EcoQoS opt-out (Microsoft Learn, SetProcessInformation):
+      // PROCESS_POWER_THROTTLING_EXECUTION_SPEED with StateMask=0 turns
+      // execution-speed throttling OFF for this child. Best-effort.
+      PROCESS_POWER_THROTTLING_STATE throttleState{};
+      throttleState.Version = PROCESS_POWER_THROTTLING_CURRENT_VERSION;
+      throttleState.ControlMask = PROCESS_POWER_THROTTLING_EXECUTION_SPEED;
+      throttleState.StateMask = 0;
+      SetProcessInformation(pi.hProcess, ProcessPowerThrottling,
+                            &throttleState, sizeof(throttleState));
+    }
+    if (priority != EnginePriority::Normal) {
       // Best-effort priority raise (EcoQoS/background-throttling A/B):
       // hidden/background children may otherwise be demoted by Windows.
       // Failure is non-fatal; Normal leaves the default priority untouched.
