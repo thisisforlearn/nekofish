@@ -49,6 +49,8 @@ add_executable(nekofish_label
   src/label_main.cpp
   src/stockfish_client.cpp
   src/pgn_reader.cpp
+  src/label_cache.cpp
+  src/game_scheduler.cpp
 )
 target_link_libraries(nekofish_label PRIVATE nekofish_core)
 
@@ -59,3 +61,13 @@ add_executable(nekofish_tests_labeller
 )
 target_link_libraries(nekofish_tests_labeller PRIVATE nekofish_core)
 add_test(NAME labeller COMMAND nekofish_tests_labeller)
+
+add_executable(nekofish_tests_label_cache tests/test_label_cache.cpp src/label_cache.cpp)
+target_include_directories(nekofish_tests_label_cache PRIVATE include)
+target_compile_options(nekofish_tests_label_cache PRIVATE -O2 -Wall -Wextra)
+add_test(NAME label_cache COMMAND nekofish_tests_label_cache)
+
+add_executable(nekofish_tests_game_scheduler tests/test_game_scheduler.cpp src/game_scheduler.cpp)
+target_include_directories(nekofish_tests_game_scheduler PRIVATE include)
+target_compile_options(nekofish_tests_game_scheduler PRIVATE -O2 -Wall -Wextra)
+add_test(NAME game_scheduler COMMAND nekofish_tests_game_scheduler)

@@ -137,7 +137,12 @@ struct StockfishClient::Impl {
   // shutdown): exactly one performs the kill/close sequence (audit H2 R2).
   std::mutex terminateMutex;
 
-  bool spawn(const std::string& binaryPath, std::string* err) {
+  bool spawn(const std::string& binaryPath, std::string* err,
+             std::uint64_t affinityMask = 0) {
+    // Audit H1 (final): serialize spawn against terminate() so a watchdog
+    // shutdown can never interleave with handle/processInfo/thread
+    // assignment here. terminate() takes the same mutex.
+    std::lock_guard<std::mutex> spawnLock(terminateMutex);
     readBuffer.clear();
     readEof = false;
 #ifdef _WIN32
@@ -198,6 +203,11 @@ struct StockfishClient::Impl {
     childStdinWrite = stdinWrite;
     childStdoutRead = stdoutRead;
     hasProcess = true;
+    if (affinityMask != 0) {
+      // Best-effort core pinning (hybrid P/E scheduling): failure is
+      // non-fatal -- the OS scheduler remains free to place the thread.
+      SetProcessAffinityMask(pi.hProcess, static_cast<DWORD_PTR>(affinityMask));
+    }
     readEof = false;
     readerThread = std::thread([this]() {
       char rbuf[4096];
@@ -502,8 +512,16 @@ struct StockfishClient::Impl {
       childStdoutRead = -1;
     }
 #endif
+#ifdef _WIN32
+    {
+      std::lock_guard<std::mutex> lock(bufferMutex);
+      readBuffer.clear();
+      readEof = false;
+    }
+#else
     readBuffer.clear();
     readEof = false;
+#endif
   }
 
   // graceful=true: send "quit" and give the engine a brief chance to exit
@@ -590,17 +608,19 @@ StockfishClient::StockfishClient() : impl_(std::make_unique<Impl>()) {}
 StockfishClient::~StockfishClient() { shutdown(); }
 
 bool StockfishClient::start(const std::string& binaryPath, int threadsPerEngine,
-                            int hashMb, std::string* err) {
+                            int hashMb, std::string* err,
+                            std::uint64_t affinityMask) {
   if (!impl_) {
     impl_ = std::make_unique<Impl>();
   }
   binaryPath_ = binaryPath;
   threadsPerEngine_ = threadsPerEngine;
   hashMb_ = hashMb;
+  affinityMask_ = affinityMask;
 
   impl_->terminate(true);
 
-  if (!impl_->spawn(binaryPath, err)) {
+  if (!impl_->spawn(binaryPath, err, affinityMask)) {
     started_ = false;
     return false;
   }
@@ -680,16 +700,16 @@ bool StockfishClient::restart(std::string* err) {
     return false;
   }
   shutdown();
-  return start(binaryPath_, threadsPerEngine_, hashMb_, err);
+  return start(binaryPath_, threadsPerEngine_, hashMb_, err, affinityMask_);
 }
 
 bool StockfishClient::alive() const {
   return started_ && impl_ && impl_->isAlive();
 }
 
-bool StockfishClient::labelFen(const std::string& fen, int depth,
-                               int movetimeMs, std::uint64_t nodesLimit,
-                               int& cpOut, std::string* err) {
+bool StockfishClient::labelFenTimed(const std::string& fen, int depth,
+                                    int movetimeMs, std::uint64_t nodesLimit,
+                                    TimedResult& out, std::string* err) {
   if (!started_ || !impl_) {
     setErr(err, "stockfish client not started");
     return false;
@@ -715,6 +735,7 @@ bool StockfishClient::labelFen(const std::string& fen, int depth,
     goCmd += " nodes " + std::to_string(nodesLimit);
   }
   goCmd += "\n";
+  const auto goStart = std::chrono::steady_clock::now();
   if (!impl_->writeAll(goCmd, &ioErr)) {
     impl_->terminate(false);
     started_ = false;
@@ -724,6 +745,7 @@ bool StockfishClient::labelFen(const std::string& fen, int depth,
 
   bool haveScore = false;
   int lastCp = 0;
+  std::uint64_t lastNodes = 0;
   // Audit H1 (R2): per-position read watchdog. 120 s is far above any
   // legitimate depth-limited search here (bounded by the depth/nodes/
   // movetime limits the caller chose) and turns a frozen engine into a
@@ -748,6 +770,13 @@ bool StockfishClient::labelFen(const std::string& fen, int depth,
         haveScore = true;
         lastCp = parsed.cp;
       }
+      const std::size_t nodesPos = line.find(" nodes ");
+      if (nodesPos != std::string::npos) {
+        long long nv = 0;
+        if (parseSignedAt(line, nodesPos + 7, nv) && nv > 0) {
+          lastNodes = static_cast<std::uint64_t>(nv);
+        }
+      }
     }
   }
 
@@ -755,7 +784,22 @@ bool StockfishClient::labelFen(const std::string& fen, int depth,
     setErr(err, "no score parsed from stockfish info lines");
     return false;
   }
-  cpOut = lastCp;
+  out.cp = lastCp;
+  out.nodes = lastNodes;
+  out.millis = std::chrono::duration<double, std::milli>(
+                   std::chrono::steady_clock::now() - goStart)
+                   .count();
+  return true;
+}
+
+bool StockfishClient::labelFen(const std::string& fen, int depth,
+                               int movetimeMs, std::uint64_t nodesLimit,
+                               int& cpOut, std::string* err) {
+  TimedResult timed;
+  if (!labelFenTimed(fen, depth, movetimeMs, nodesLimit, timed, err)) {
+    return false;
+  }
+  cpOut = timed.cp;
   return true;
 }
 

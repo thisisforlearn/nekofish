@@ -406,11 +406,46 @@ void testPgnReader() {
   std::remove(kTmpPgnPath);
 }
 
+// Audit C1 regression: a NON-pawn landing on the en-passant square is a
+// quiet move (no 'x' in SAN). Position: White Nf5 + Pe5, Black pawn just
+// played d7-d5, ep=d6, White to move. Nf5-d6 must generate "Nd6" (not
+// "Nxd6") and sanToMove("Nd6") must find it; pawn e5xd6 e.p. stays "exd6".
+void testEnPassantNonPawn() {
+  Board board;
+  CHECK(board.setFen("4k3/8/8/3pPN2/8/8/8/4K3 w - d6 0 1"));
+  bool foundKnight = false;
+  bool foundPawn = false;
+  std::vector<Move> legal;
+  board.generateLegalMoves(legal);
+  for (const Move& m : legal) {
+    const std::string san = moveToSan(board, m);
+    // Nf5 (f5=37) -> d6 (43); Pe5 (36) -> d6 is the ep capture.
+    if (m.from == 37 && m.to == 43) {
+      foundKnight = true;
+      // Nd6 gives check along the 6th rank/diag to Ke8 via knight? Knight
+      // on d6 attacks e8/f7/b7/b5/c4/e4/f5/c8 -- e8 is attacked => "Nd6+".
+      // Accept the check suffix, but a capture marker 'x' is the bug.
+      CHECK(san.rfind("Nd6", 0) == 0 && san.find('x') == std::string::npos);
+      Move back;
+      CHECK(sanToMove(board, "Nd6", back) && back == m);
+    }
+    if (m.from == 36 && m.to == 43) {
+      foundPawn = true;
+      CHECK(san.rfind("exd6", 0) == 0);
+      Move back;
+      CHECK(sanToMove(board, "exd6", back) && back == m);
+    }
+  }
+  CHECK(foundKnight);
+  CHECK(foundPawn);
+}
+
 }  // namespace
 
 int main() {
   testParseUciScore();
   testSanRoundTrip();
+  testEnPassantNonPawn();
   testPgnReader();
 
   std::cout << "test_labeller: " << g_checks << " checks, " << g_failures

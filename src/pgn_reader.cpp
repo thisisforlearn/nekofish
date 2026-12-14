@@ -446,8 +446,10 @@ std::string moveToSan(const Board& board, const Move& move) {
   const int color = colorOfCode(piece);
   const int from = static_cast<int>(move.from);
   const int to = static_cast<int>(move.to);
+  // Audit C1 (R3): only a PAWN landing on the ep square is a capture;
+  // any other piece moving there is a quiet move (SAN has no 'x').
   const bool capture =
-      board.pieceAt(to) >= 0 || to == board.epSquare();
+      board.pieceAt(to) >= 0 || (type == PAWN && to == board.epSquare());
 
   std::string san;
   const int fromFile = fileOf(from);
@@ -517,6 +519,84 @@ bool sanToMove(const Board& board, const std::string& san, Move& out) {
   if (normalized.empty()) return false;
   std::vector<Move> legal;
   board.generateLegalMoves(legal);
+
+  // Semantic-primary matching (audit perf): parse the input ONCE into
+  // fields and match legal moves by fields -- no per-candidate SAN
+  // generation (moveToSan does disambiguation scans + board copies).
+  // Handles over-disambiguation ("Nb1d2"), bare promo ("a8Q"), missing
+  // 'x' tolerated only via exact-flag consistency below. Falls through
+  // to the exact-canonical loop when semantic matching is not unique.
+  {
+    const auto typeOfLetter = [](char c) -> int {
+      switch (c) {
+        case 'N': return KNIGHT;
+        case 'B': return BISHOP;
+        case 'R': return ROOK;
+        case 'Q': return QUEEN;
+        case 'K': return KING;
+        default: return -1;
+      }
+    };
+    std::string s = normalized;
+    int promoType = 0;
+    if (s.size() >= 3) {
+      const int pt = typeOfLetter(s.back());
+      const char df0 = s[s.size() - 3];
+      const char dr0 = s[s.size() - 2];
+      if (pt > 0 && df0 >= 'a' && df0 <= 'h' && dr0 >= '1' && dr0 <= '8') {
+        promoType = pt;
+        s.pop_back();
+        if (!s.empty() && s.back() == '=') s.pop_back();
+      }
+    }
+    if (s.size() >= 2) {
+      const char df = s[s.size() - 2];
+      const char dr = s[s.size() - 1];
+      if (df >= 'a' && df <= 'h' && dr >= '1' && dr <= '8') {
+        const int dest = makeSquare(df - 'a', dr - '1');
+        std::string pre = s.substr(0, s.size() - 2);
+        const bool capture = pre.find('x') != std::string::npos;
+        pre.erase(std::remove(pre.begin(), pre.end(), 'x'), pre.end());
+        int type = PAWN;
+        std::size_t pi = 0;
+        if (!pre.empty() && typeOfLetter(pre[0]) > 0) {
+          type = typeOfLetter(pre[0]);
+          pi = 1;
+        }
+        int fromFile = -1, fromRank = -1;
+        bool fieldsOk = true;
+        for (std::size_t k = pi; k < pre.size(); ++k) {
+          if (pre[k] >= 'a' && pre[k] <= 'h') fromFile = pre[k] - 'a';
+          else if (pre[k] >= '1' && pre[k] <= '8') fromRank = pre[k] - '1';
+          else fieldsOk = false;
+        }
+        if (fieldsOk) {
+          int matches = 0;
+          Move found = Move::none();
+          for (const Move& move : legal) {
+            const int piece = board.pieceAt(static_cast<int>(move.from));
+            if (piece < 0 || typeOfCode(piece) != type) continue;
+            if (static_cast<int>(move.to) != dest) continue;
+            if (promoType != 0 ? static_cast<int>(move.promo) != promoType
+                               : move.promo != 0) continue;
+            const bool isCapture =
+                board.pieceAt(dest) >= 0 ||
+                (type == PAWN && dest == board.epSquare());  // audit C1 (R3)
+            if (isCapture != capture) continue;
+            if (fromFile >= 0 && fileOf(static_cast<int>(move.from)) != fromFile) continue;
+            if (fromRank >= 0 && rankOf(static_cast<int>(move.from)) != fromRank) continue;
+            found = move;
+            ++matches;
+          }
+          if (matches == 1) {
+            out = found;
+            return true;
+          }
+        }
+      }
+    }
+  }
+
   for (const Move& move : legal) {
     const std::string generated = moveToSan(board, move);
     std::string withoutSuffix = generated;
@@ -590,7 +670,8 @@ bool sanToMove(const Board& board, const std::string& san, Move& out) {
             if (promoType != 0 ? static_cast<int>(move.promo) != promoType
                                : move.promo != 0) continue;
             const bool isCapture =
-                board.pieceAt(dest) >= 0 || dest == board.epSquare();
+                board.pieceAt(dest) >= 0 ||
+                (type == PAWN && dest == board.epSquare());  // audit C1 (R3)
             if (isCapture != capture) continue;
             if (fromFile >= 0 && fileOf(static_cast<int>(move.from)) != fromFile) continue;
             if (fromRank >= 0 && rankOf(static_cast<int>(move.from)) != fromRank) continue;

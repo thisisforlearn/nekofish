@@ -28,6 +28,8 @@
 
 #include "nekofish/board.hpp"
 #include "nekofish/data_format.hpp"
+#include "nekofish/game_scheduler.hpp"
+#include "nekofish/label_cache.hpp"
 #include "nekofish/pgn_reader.hpp"
 #include "nekofish/stockfish_client.hpp"
 
@@ -79,6 +81,9 @@ void printUsage(std::ostream& os, const char* prog) {
      << "  --shard-records N     records per output shard (default: 200000)\n"
      << "  --max-ms N            per-position movetime cap in ms; 0 = none (default: 0)\n"
      << "  --max-nodes N         per-position node cap; 0 = none (default: 0)\n"
+     << "  --cache-entries N     position label cache size; 0 = off (default: 1000000)\n"
+     << "  --hash-mb N           engine Hash option MB per worker (default: 32)\n"
+     << "  --affinity LIST       pin workers to logical CPUs, e.g. 0,1,2,3 or p4 (=0,1,2,3); off by default\n"
      << "  --help, -h            show this help and exit\n";
 }
 
@@ -169,20 +174,12 @@ class BoundedQueue {
   bool closed_ = false;
 };
 
-struct Job {
-  std::string fen;
-  int result_stm = 0;
-  int ply = 0;
-  bool is_val = false;
-  std::uint64_t seq = 0;
-};
-
 struct Result {
   std::uint64_t seq = 0;
   bool ok = false;
   int cp = 0;
   bool is_val = false;
-  Job job;
+  nekofish::ScheduledJob job;
 };
 
 void putU32LE(std::uint8_t* dst, std::uint32_t value) {
@@ -340,7 +337,8 @@ int pieceTypeFromChar(char c) {
 // Pack a labelled job into a 72-byte record. Returns false on any FEN parse
 // problem or when the placement does not hold exactly one king per side
 // (the producer guarantees legal replay, so this is a sanity net).
-bool packRecord(const Job& job, int cp, nekofish::datafmt::Record& rec) {
+bool packRecord(const nekofish::ScheduledJob& job, int cp,
+                nekofish::datafmt::Record& rec) {
   std::istringstream fields(job.fen);
   std::string placement;
   std::string stmTok;
@@ -549,6 +547,9 @@ int main(int argc, char** argv) {
   std::uint64_t shardRecords = 200000;
   std::uint64_t maxMs = 0;
   std::uint64_t maxNodes = 0;
+  std::uint64_t cacheEntries = 1000000;
+  std::uint64_t hashMb = 32;
+  std::string affinitySpec;
 
   for (int i = 1; i < argc; ++i) {
     const std::string arg = argv[i];
@@ -606,6 +607,12 @@ int main(int argc, char** argv) {
       if (!needValue(maxMs, "--max-ms")) return 2;
     } else if (arg == "--max-nodes") {
       if (!needValue(maxNodes, "--max-nodes")) return 2;
+    } else if (arg == "--cache-entries") {
+      if (!needValue(cacheEntries, "--cache-entries")) return 2;
+    } else if (arg == "--hash-mb") {
+      if (!needValue(hashMb, "--hash-mb")) return 2;
+    } else if (arg == "--affinity") {
+      if (!needString(affinitySpec, "--affinity")) return 2;
     } else {
       std::cerr << "error: unknown argument '" << arg << "'\n";
       printUsage(std::cerr, argv[0]);
@@ -630,6 +637,53 @@ int main(int argc, char** argv) {
   if (minPly > kIntMax) return invalidArg("--min-ply is too large");
   if (shardRecords < 1 || shardRecords > 10000000)
     return invalidArg("--shard-records must be in [1,10000000]");
+  if (hashMb < 1 || hashMb > 1024) return invalidArg("--hash-mb must be in [1,1024]");
+  if (cacheEntries > 16000000)
+    return invalidArg("--cache-entries must be in [0,16000000]");
+
+  // Parse --affinity: "p4" preset, "none", or comma list of logical CPUs.
+  std::vector<unsigned> affinityCpus;
+  std::string affinityLower = affinitySpec;
+  for (char& c : affinityLower) {
+    c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+  }
+  if (affinityLower == "p4") {
+    affinityCpus = {0, 1, 2, 3};
+  } else if (!affinitySpec.empty() && affinityLower != "none") {
+    std::uint64_t v = 0;
+    std::size_t pos = 0;
+    const std::string& spec = affinitySpec;
+    while (pos <= spec.size()) {
+      const std::size_t comma = spec.find(',', pos);
+      const std::string tok = spec.substr(pos, comma == std::string::npos
+          ? std::string::npos : comma - pos);
+      if (!parseU64Strict(tok, v) || v > 63) {
+        return invalidArg("--affinity must be a comma list of logical CPUs 0..63, 'p4', or 'none'");
+      }
+      affinityCpus.push_back(static_cast<unsigned>(v));
+      if (comma == std::string::npos) break;
+      pos = comma + 1;
+    }
+    if (affinityCpus.empty()) {
+      return invalidArg("--affinity must be a comma list of logical CPUs 0..63, 'p4', or 'none'");
+    }
+    {  // duplicate CPUs would silently double-book one core (audit M2)
+      std::vector<unsigned> sorted = affinityCpus;
+      std::sort(sorted.begin(), sorted.end());
+      if (std::unique(sorted.begin(), sorted.end()) != sorted.end()) {
+        return invalidArg("--affinity list contains duplicate CPUs");
+      }
+    }
+  }
+  if (!affinityCpus.empty() && threads > affinityCpus.size()) {
+    std::cerr << "warning: --threads (" << threads << ") > --affinity CPUs ("
+              << affinityCpus.size() << "); excess workers share cores\n";
+  }
+  const auto affinityMaskFor = [&](std::uint64_t workerIdx) -> std::uint64_t {
+    if (affinityCpus.empty()) return 0;
+    const unsigned cpu = affinityCpus[workerIdx % affinityCpus.size()];
+    return std::uint64_t{1} << cpu;
+  };
 
   // Normalize trailing separators so basename/marker derivation is stable.
   while (outPrefix.size() > 1 &&
@@ -681,8 +735,12 @@ int main(int argc, char** argv) {
 
   const auto startTime = std::chrono::steady_clock::now();
 
-  BoundedQueue<Job> jobQueue(4096);
+  nekofish::GameScheduler scheduler(static_cast<int>(threads), 4096,
+                                    &g_abortRequested);
+  nekofish::LabelCache labelCache(static_cast<std::size_t>(cacheEntries));
   BoundedQueue<Result> resultQueue(4096);
+  std::atomic<std::uint64_t> totalNodesLabelled{0};
+  std::atomic<std::uint64_t> searchLabelled{0};  // cache-miss searches (avg_nodes denominator, audit M1)
 
   std::atomic<std::uint64_t> gamesRead{0};
   std::atomic<std::uint64_t> acceptedGames{0};
@@ -711,7 +769,7 @@ int main(int argc, char** argv) {
   std::mutex clientsMutex;
   std::vector<nekofish::StockfishClient*> liveClients;
 
-  auto workerFunc = [&]() {
+  auto workerFunc = [&](int workerIdx) {
     // Audit F4 (R3): client lives OUTSIDE the try block and is registered
     // exactly once BEFORE start() -- an exception mid-worker can then
     // always unregister before destruction (no dangling registry ptr).
@@ -728,7 +786,8 @@ int main(int argc, char** argv) {
     }
    try {
     std::string err;
-    if (!client.start(stockfishPath, 1, 32, &err)) {
+    if (!client.start(stockfishPath, 1, static_cast<int>(hashMb), &err,
+                      affinityMaskFor(static_cast<std::uint64_t>(workerIdx)))) {
       unregisterClient();
       {
         std::lock_guard<std::mutex> lock(cerrMutex);
@@ -736,28 +795,39 @@ int main(int argc, char** argv) {
                   << "': " << err << "\n";
       }
       fatalAbort.store(true);
-      jobQueue.close();
+      scheduler.closeAll();
       return;
     }
     int consecutiveFailures = 0;
     while (true) {
-      Job job;
-      if (!jobQueue.pop(job)) break;
+      nekofish::ScheduledJob job;
+      if (!scheduler.pop(workerIdx, job)) break;
       if (g_abortRequested.load() || fatalAbort.load()) {
-        jobQueue.close();
+        scheduler.closeAll();
         break;
       }
       int cp = 0;
       std::string ferr;
-      bool ok = client.labelFen(job.fen, depthInt, maxMsInt, maxNodes, cp, &ferr);
-      if (!ok && !g_abortRequested.load() && !fatalAbort.load()) {
-        std::string rerr;
-        client.restart(&rerr);
-        // Audit H1 (R2): abort may have landed during restart while the
-        // producer's shutdown pass already went by -- do not start a
-        // fresh unbounded search the abort path can no longer reach.
-        if (!g_abortRequested.load() && !fatalAbort.load()) {
-          ok = client.labelFen(job.fen, depthInt, maxMsInt, maxNodes, cp, &ferr);
+      bool ok = false;
+      if (labelCache.lookup(job.hash, cp)) {
+        ok = true;  // exact duplicate position: identical label reused
+      } else {
+        nekofish::StockfishClient::TimedResult timed;
+        ok = client.labelFenTimed(job.fen, depthInt, maxMsInt, maxNodes, timed, &ferr);
+        if (!ok && !g_abortRequested.load() && !fatalAbort.load()) {
+          std::string rerr;
+          client.restart(&rerr);
+          // Audit H1 (R2): abort may have landed during restart -- do not
+          // start a fresh search the abort path can no longer reach.
+          if (!g_abortRequested.load() && !fatalAbort.load()) {
+            ok = client.labelFenTimed(job.fen, depthInt, maxMsInt, maxNodes, timed, &ferr);
+          }
+        }
+        if (ok) {
+          cp = timed.cp;
+          totalNodesLabelled.fetch_add(timed.nodes, std::memory_order_relaxed);
+          searchLabelled.fetch_add(1, std::memory_order_relaxed);
+          labelCache.store(job.hash, cp);
         }
       }
       if (ok) {
@@ -769,7 +839,7 @@ int main(int argc, char** argv) {
         std::cerr << "error: Stockfish client failed >50 consecutive positions "
                      "(last error: " << ferr << "); aborting run\n";
         fatalAbort.store(true);
-        jobQueue.close();
+        scheduler.closeAll();
       }
       Result res;
       res.seq = job.seq;
@@ -787,7 +857,7 @@ int main(int argc, char** argv) {
     std::lock_guard<std::mutex> lock(cerrMutex);
     std::cerr << "error: worker thread failed: " << e.what() << "\n";
     fatalAbort.store(true);
-    jobQueue.close();
+    scheduler.closeAll();
    }
   };
 
@@ -818,7 +888,7 @@ int main(int argc, char** argv) {
                     << outPrefix << "'\n";
         }
         fatalAbort.store(true);
-        jobQueue.close();  // wake a producer blocked on push
+        scheduler.closeAll();  // wake a producer blocked on push
         continue;
       }
       labelled.fetch_add(1);
@@ -840,11 +910,14 @@ int main(int argc, char** argv) {
       }
     }
    } catch (const std::exception& e) {
+    trainWriter.abortShard();
+    valWriter.abortShard();
     std::lock_guard<std::mutex> lock(cerrMutex);
     std::cerr << "error: writer thread failed: " << e.what() << "\n";
     writerIoError.store(true);
     fatalAbort.store(true);
-    jobQueue.close();
+    scheduler.closeAll();
+    resultQueue.close();  // audit H2 (R3): wake workers blocked in result push
    }
   };
 
@@ -912,7 +985,7 @@ int main(int argc, char** argv) {
     writerThread = std::thread(writerFunc);
     progressThread = std::thread(progressFunc);
     for (std::uint64_t t = 0; t < threads; ++t) {
-      workers.emplace_back(workerFunc);
+      workers.emplace_back(workerFunc, static_cast<int>(t));
     }
   } catch (const std::exception& e) {
     {
@@ -921,7 +994,7 @@ int main(int argc, char** argv) {
                 << "\n";
     }
     fatalAbort.store(true);
-    jobQueue.close();
+    scheduler.closeAll();
     for (auto& w : workers) {
       if (w.joinable()) w.join();
     }
@@ -985,6 +1058,10 @@ int main(int argc, char** argv) {
       const std::uint64_t acceptedIdx = acceptedGames.fetch_add(1);
       const bool isVal =
           valModulo > 0 && (acceptedIdx % valModulo == 0);
+      // Game affinity: every position of this game goes to ONE worker
+      // queue so its Stockfish TT stays warm across consecutive
+      // positions (quality-identical speedup, measured A/B).
+      const int jobWorker = scheduler.nextWorkerForGame();
 
       int plyCount = parseInitialPly(board);
       bool gameTruncated = false;
@@ -1001,8 +1078,9 @@ int main(int argc, char** argv) {
           }
           const int stmBlack = (board.sideToMove() == nekofish::BLACK) ? 1 : 0;
           const int resultStm = stmBlack ? -whiteVal : whiteVal;
-          Job job{board.fen(), resultStm, plyCount, isVal, nextSeq++};
-          if (!jobQueue.push(std::move(job))) {
+          nekofish::ScheduledJob job{board.fen(), resultStm, plyCount, isVal,
+                                     nextSeq++, jobWorker, board.hash()};
+          if (!scheduler.push(jobWorker, std::move(job))) {
             stopProduction = true;
             break;
           }
@@ -1038,7 +1116,7 @@ int main(int argc, char** argv) {
   // Abort shutdown is handled by the watchdog thread (audit F2 R3: a
   // one-shot pass here misses aborts that land after this point while
   // main parks in join()).
-  jobQueue.close();
+  scheduler.closeAll();
   for (auto& w : workers) {
     if (w.joinable()) w.join();
   }
@@ -1153,6 +1231,15 @@ int main(int argc, char** argv) {
             << elapsedSec << "\n"
             << "positions_per_sec: " << std::fixed << std::setprecision(1)
             << posPerSec << "\n"
+            << "cache_hits: " << labelCache.hits() << "\n"
+            << "cache_misses: " << labelCache.misses() << "\n"
+            << "cache_size: " << labelCache.size() << "\n"
+            << "avg_nodes_per_label: "
+            << (searchLabelled.load() > 0
+                    ? static_cast<double>(totalNodesLabelled.load()) /
+                          static_cast<double>(searchLabelled.load())
+                    : 0.0)
+            << "\n"
             << "out_prefix: " << outPrefix << "\n"
             << "marker: " << (markerWritten ? markerPath : std::string("none"))
             << "\n"
